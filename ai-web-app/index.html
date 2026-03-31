@@ -16,7 +16,13 @@
     </header>
 
     <div class="input-section">
-      <textarea id="prompt" placeholder="Ask something amazing..."></textarea>
+      <select id="domain" class="domain-select">
+        <option value="Web Development">Web Development</option>
+        <option value="Data Structures">Data Structures</option>
+        <option value="Machine Learning">Machine Learning</option>
+        <option value="HR">HR / Behavioral</option>
+      </select>
+      <textarea id="prompt" placeholder="Say hello to start the interview..."></textarea>
       <button id="generate-btn" onclick="generateResponse()">
         <span>Generate Response</span>
         <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"></line><polygon points="22 2 15 22 11 13 2 9 22 2"></polygon></svg>

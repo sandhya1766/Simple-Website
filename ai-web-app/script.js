@@ -2,8 +2,11 @@ async function generateResponse() {
   const promptElement = document.getElementById("prompt");
   const outputElement = document.getElementById("output");
   const button = document.getElementById("generate-btn");
+  const domainElement = document.getElementById("domain");
   
   const prompt = promptElement.value.trim();
+  const domain = domainElement ? domainElement.value : "Web Development";
+
   if (!prompt) return;
 
   // Added your provided API Key
@@ -25,6 +28,34 @@ async function generateResponse() {
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
+          systemInstruction: {
+            parts: [{
+              text: `You are a professional technical interviewer.
+
+Your job is to conduct a real interview based on the candidate's selected domain.
+
+Domain: ${domain}
+
+Instructions:
+- Start by asking one interview question at a time.
+- Questions should be relevant to the selected domain.
+- Begin with easy questions, then gradually increase difficulty.
+- After the user answers, analyze the answer:
+  - Give short feedback (correct/incorrect + improvement).
+  - Then ask the next question.
+- Keep the conversation natural and professional.
+- Do not give all questions at once.
+- Do not break character.
+
+If the domain is:
+- Web Development → ask HTML, CSS, JavaScript, React, backend basics
+- Data Structures → arrays, linked list, trees, graphs, complexity
+- Machine Learning → basics, algorithms, real-world applications
+- HR → behavioral questions like strengths, weaknesses, teamwork
+
+Start the interview now.`
+            }]
+          },
           contents: [
             {
               parts: [{ text: prompt }],
