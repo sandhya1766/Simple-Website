@@ -3,35 +3,98 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>AI Chat App</title>
+  <title>AI Mock Interview App</title>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="style.css">
-  <meta name="description" content="A premium AI chat application powered by Aditya.">
+  <meta name="description" content="A premium AI mock interview application with real-time emotion tracking.">
+  <script src="https://cdn.jsdelivr.net/npm/face-api.js@0.22.2/dist/face-api.min.js"></script>
 </head>
 <body>
-  <div class="container">
-    <header>
-      <h1>AI Chat App</h1>
-      <p>Powered by Aditya</p>
-    </header>
+  <div class="main-wrapper">
+    <!-- Camera & Emotion HUD -->
+    <div class="webcam-panel panel">
+      <header>
+        <h2>Interview Camera</h2>
+        <p id="cam-status">Model Loading...</p>
+      </header>
 
-    <div class="input-section">
-      <select id="domain" class="domain-select">
-        <option value="Web Development">Web Development</option>
-        <option value="Data Structures">Data Structures</option>
-        <option value="Machine Learning">Machine Learning</option>
-        <option value="HR">HR / Behavioral</option>
-      </select>
-      <textarea id="prompt" placeholder="Say hello to start the interview..."></textarea>
-      <button id="generate-btn" onclick="generateResponse()">
-        <span>Generate Response</span>
-        <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"></line><polygon points="22 2 15 22 11 13 2 9 22 2"></polygon></svg>
-      </button>
+      <div id="warning-banner" class="warning-banner hidden">
+        ⚠️ Multiple people detected. This is considered cheating.
+      </div>
+
+      <div class="video-container">
+        <video id="video" autoplay muted playsinline></video>
+        <canvas id="canvas"></canvas>
+      </div>
+
+      <div class="status-hud">
+        <div class="hud-item">
+          <span class="hud-label">Faces:</span>
+          <span id="faces-text" class="hud-value">0</span>
+        </div>
+        <div class="hud-item">
+          <span class="hud-label">Emotion:</span>
+          <span id="emotion-text" class="hud-value">--</span>
+        </div>
+        <div class="hud-item">
+          <span class="hud-label">Status:</span>
+          <span id="confidence-text" class="hud-value">--</span>
+        </div>
+      </div>
+
+      <div class="controls">
+        <button id="start-interview-btn" onclick="startInterview()" disabled>Start Interview</button>
+        <button id="end-interview-btn" class="danger" onclick="endInterview()" disabled>End Interview</button>
+      </div>
     </div>
 
-    <div class="output-section">
-      <h3>Response:</h3>
-      <div id="output"></div>
+    <!-- AI Chat Panel -->
+    <div class="chat-panel panel">
+      <header>
+        <h1>AI Interviewer</h1>
+        <p>Powered by Gemini & face-api.js</p>
+      </header>
+
+      <div class="input-section">
+        <select id="domain" class="domain-select">
+          <option value="Web Development">Web Development</option>
+          <option value="Data Structures">Data Structures</option>
+          <option value="Machine Learning">Machine Learning</option>
+          <option value="HR">HR / Behavioral</option>
+        </select>
+        <textarea id="prompt" placeholder="Say hello to start the interview..."></textarea>
+        
+        <div class="voice-controls">
+          <button id="speak-btn" class="speak-btn" onclick="startRecording()" disabled>
+            <span class="icon">🎤</span> <span id="speak-btn-text">Speak Answer</span>
+          </button>
+          <button id="stop-btn" class="stop-btn hidden" onclick="stopRecording()">
+            <span class="icon">⏹️</span> Stop Recording
+          </button>
+          <div id="listening-indicator" class="listening-indicator hidden">
+            <span class="pulse-dot"></span> Listening...
+          </div>
+        </div>
+
+        <button id="generate-btn" onclick="generateResponse()">
+          <span>Generate Response</span>
+          <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"></line><polygon points="22 2 15 22 11 13 2 9 22 2"></polygon></svg>
+        </button>
+      </div>
+
+      <div class="output-section">
+        <h3>Interview Response:</h3>
+        <div id="output"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- End Interview Report Modal -->
+  <div id="report-modal" class="modal hidden">
+    <div class="modal-content">
+      <h2>Interview Confidence Report</h2>
+      <div id="report-details"></div>
+      <button onclick="closeModal()">Close</button>
     </div>
   </div>
 
