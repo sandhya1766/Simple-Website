@@ -4,6 +4,40 @@ let isInterviewActive = false;
 let detectionInterval;
 let interviewTimeline = []; // store objects: { time, emotion, confidence }
 let multipleFacesStartTime = null;
+let faceCountHistory = [];
+
+let interviewData = [];
+let lastQuestion = "";
+const MAX_QUESTIONS = 5;
+
+// Load persisted data on boot
+function loadData() {
+  const stored = localStorage.getItem('interviewData');
+  if (stored) {
+    try {
+      interviewData = JSON.parse(stored);
+      document.getElementById('show-report-btn').classList.remove('hidden');
+    } catch(e) { console.error("Error loading localStorage data", e); }
+  }
+}
+
+function saveQA(question, answer, score, feedback) {
+  if (!question || !answer) return;
+  interviewData.push({ question, answer, score, feedback });
+  
+  // Persist to local storage
+  localStorage.setItem('interviewData', JSON.stringify(interviewData));
+  
+  // Update UI Tracker
+  const currentQ = interviewData.length + 1;
+  document.getElementById("q-current").innerText = currentQ <= MAX_QUESTIONS ? currentQ : MAX_QUESTIONS;
+  
+  // Auto-Terminate Threshold
+  if (interviewData.length >= MAX_QUESTIONS) {
+    speakAI("We have completed all questions. I am formally ending the interview now.");
+    endInterview(false);
+  }
+}
 
 // Voice API Globals
 const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -30,12 +64,14 @@ async function loadModels() {
   statusText.innerText = "Loading Models...";
   const MODEL_URL = 'https://cdn.jsdelivr.net/gh/justadudewhohacks/face-api.js@0.22.2/weights';
   try {
-    await faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL);
+    await faceapi.nets.ssdMobilenetv1.loadFromUri(MODEL_URL);
     await faceapi.nets.faceExpressionNet.loadFromUri(MODEL_URL);
     isModelLoaded = true;
+    console.log("Models Loaded");
     statusText.innerText = "Ready to start interview.";
     startBtn.disabled = false;
   } catch (e) {
+    console.error("Model Error:", e);
     statusText.innerText = "Error loading models.";
   }
 }
@@ -74,6 +110,7 @@ function initSpeech() {
 // Call on load
 loadModels();
 initSpeech();
+loadData();
 
 function mapEmotionToConfidence(emotion) {
   if (['happy', 'neutral'].includes(emotion)) return "Confident 😎";
@@ -86,8 +123,17 @@ async function startInterview() {
   if (!isModelLoaded) return;
   isInterviewActive = true;
   interviewTimeline = [];
+  interviewData = [];
+  localStorage.removeItem('interviewData'); // reset session map
+  lastQuestion = "";
   multipleFacesStartTime = null;
   warningBanner.classList.add("hidden");
+  document.getElementById("feedback-section").classList.add("hidden");
+  document.getElementById("q-tracker").classList.remove("hidden");
+  document.getElementById("q-current").innerText = "1";
+  document.getElementById("show-report-btn").classList.add("hidden");
+  document.getElementById("debug-panel").classList.remove("hidden");
+  faceCountHistory = [];
   
   startBtn.disabled = true;
   endBtn.disabled = false;
@@ -95,7 +141,10 @@ async function startInterview() {
   statusText.innerText = "Interview in progress...";
 
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+    const stream = await navigator.mediaDevices.getUserMedia({ 
+      video: { width: 640, height: 480, facingMode: "user" }, 
+      audio: true 
+    });
     video.srcObject = stream;
     
     // Auto initiate first AI question
@@ -109,28 +158,58 @@ async function startInterview() {
   }
 }
 
+let animationFrameId;
+
 video.addEventListener("play", () => {
   if (!isInterviewActive) return;
 
-  const displaySize = { width: video.videoWidth || 500, height: video.videoHeight || 375 };
+  const displaySize = { width: video.videoWidth || 640, height: video.videoHeight || 480 };
+  faceapi.matchDimensions(canvas, displaySize);
+  console.log("Video Ready");
   
-  detectionInterval = setInterval(async () => {
-    if (!isInterviewActive) return clearInterval(detectionInterval);
+  async function detectLoop() {
+    if (!isInterviewActive) return;
+    
+    // Strict buffer pause
+    if (video.videoWidth === 0 || video.videoHeight === 0) {
+      animationFrameId = requestAnimationFrame(detectLoop);
+      return;
+    }
 
     try {
-      const detections = await faceapi.detectAllFaces(video, new faceapi.TinyFaceDetectorOptions()).withFaceExpressions();
+      const detections = await faceapi.detectAllFaces(
+        video, 
+        new faceapi.SsdMobilenetv1Options()
+      ).withFaceExpressions();
+
+      // Ensure fresh canvas for Testing Mode draw
+      const ctx = canvas.getContext('2d');
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
 
       if (detections && detections.length > 0) {
+        const rawCount = detections.length;
         
-        // Anti-Cheating Logic
-        const faceCount = detections.length;
-        if (facesText) facesText.innerText = faceCount;
+        // Draw the visual debugging geometries over the stream!
+        const resizedDetections = faceapi.resizeResults(detections, displaySize);
+        faceapi.draw.drawDetections(canvas, resizedDetections);
         
-        if (faceCount > 1) {
+        // Debug UI Output
+        document.getElementById("debug-raw").innerText = rawCount;
+        document.getElementById("debug-filtered").innerText = rawCount;
+        if (facesText) facesText.innerText = rawCount;
+
+        // Mathematical Majority Anti-Cheating (3 out of 5 frames must be > 1)
+        faceCountHistory.push(rawCount);
+        if (faceCountHistory.length > 5) faceCountHistory.shift();
+        
+        const multipleFaceInstances = faceCountHistory.filter(c => c > 1).length;
+        const isCurrentlyCheating = multipleFaceInstances >= 3;
+
+        if (isCurrentlyCheating) {
           if (!multipleFacesStartTime) multipleFacesStartTime = Date.now();
           warningBanner.classList.remove("hidden");
           
-          if (Date.now() - multipleFacesStartTime > 4000) {
+          if (Date.now() - multipleFacesStartTime > 5000) {
             endInterview(true);
             return;
           }
@@ -139,12 +218,23 @@ video.addEventListener("play", () => {
           warningBanner.classList.add("hidden");
         }
 
-        const expressions = detections[0].expressions;
+        // Only log Emotion data from the highest confidence face
+        const sortedFaces = detections.sort((a, b) => b.detection.score - a.detection.score);
+        const primaryFace = sortedFaces[0];
+        
+        document.getElementById("debug-conf").innerText = primaryFace.detection.score.toFixed(2);
+
+        const expressions = primaryFace.expressions;
         const dominantEmotion = Object.keys(expressions).reduce((a, b) => expressions[a] > expressions[b] ? a : b);
         const confidenceLevel = mapEmotionToConfidence(dominantEmotion);
 
         emotionText.innerText = dominantEmotion;
         confidenceText.innerText = confidenceLevel;
+
+        // Clear low-light warning if it was active
+        if (statusText.innerText === "No face detected" || statusText.innerText === "Improve lighting for better detection.") {
+           statusText.innerText = "Interview in progress...";
+        }
 
         interviewTimeline.push({
           time: new Date(),
@@ -152,15 +242,23 @@ video.addEventListener("play", () => {
           confidence: confidenceLevel
         });
       } else {
-        if (facesText) facesText.innerText = "0";
-        emotionText.innerText = "No Face Found";
+        console.log("Debug: 0 detections");
+        emotionText.innerText = "No face detected";
         confidenceText.innerText = "--";
-        
-        multipleFacesStartTime = null;
-        warningBanner.classList.add("hidden");
+        if (facesText) facesText.innerText = "0";
+        document.getElementById("debug-raw").innerText = "0";
+        document.getElementById("debug-conf").innerText = "0.00";
+        statusText.innerText = "No face detected";
       }
-    } catch (e) {}
-  }, 1000); 
+    } catch (e) {
+      console.error("AI Loop Exception:", e);
+    }
+    
+    // Automatically recurse
+    animationFrameId = requestAnimationFrame(detectLoop);
+  }
+  
+  detectLoop();
 });
 
 /* -----------------------------------------------------
@@ -247,17 +345,22 @@ function endInterview(isTerminated = false) {
   startBtn.disabled = false;
   endBtn.disabled = true;
   speakBtn.disabled = true;
-  statusText.innerText = isTerminated ? "Terminated (Cheating)" : "Interview Finished.";
+  statusText.innerText = isTerminated ? "Terminated (Cheating)" : "Interview Finished. Generating Report...";
+
+  document.getElementById("q-tracker").classList.add("hidden");
+  document.getElementById("show-report-btn").classList.remove("hidden");
 
   clearTimeout(silenceTimer);
   if (synth.speaking) synth.cancel();
   if (recognition && isRecording) recognition.stop();
 
+  cancelAnimationFrame(animationFrameId);
   if (detectionInterval) clearInterval(detectionInterval);
   emotionText.innerText = "--";
   confidenceText.innerText = "--";
   if (facesText) facesText.innerText = "0";
   warningBanner.classList.add("hidden");
+  document.getElementById("debug-panel").classList.add("hidden");
 
   // Stop camera + mic cleanly
   if (video.srcObject) {
@@ -267,8 +370,10 @@ function endInterview(isTerminated = false) {
   
   if (isTerminated === true) {
     generateCheatingReport();
+  } else if (interviewData.length > 0) {
+    generateFinalReport();
   } else {
-    generateReport();
+    statusText.innerText = "Interview Finished (No Data).";
   }
 }
 
@@ -284,44 +389,142 @@ function generateCheatingReport() {
   modal.classList.remove("hidden");
 }
 
-function generateReport() {
+async function generateFinalReport() {
   const modal = document.getElementById("report-modal");
   const reportBody = document.getElementById("report-details");
 
-  if (interviewTimeline.length === 0) {
-    reportBody.innerHTML = "<p>No emotion data was captured.</p>";
-  } else {
-    const counts = { Confident: 0, Nervous: 0, Stressed: 0, Uncertain: 0 };
-    interviewTimeline.forEach(d => {
-      if (d.confidence.includes("Confident")) counts.Confident++;
-      if (d.confidence.includes("Nervous")) counts.Nervous++;
-      if (d.confidence.includes("Stressed")) counts.Stressed++;
-      if (d.confidence.includes("Uncertain")) counts.Uncertain++;
-    });
-
-    const total = interviewTimeline.length;
-    const firstHalf = interviewTimeline.slice(0, Math.floor(total/2));
-    const secondHalf = interviewTimeline.slice(Math.floor(total/2));
-    
-    let earlyNervous = firstHalf.filter(d => d.confidence.includes("Nervous")).length;
-    let lateConfident = secondHalf.filter(d => d.confidence.includes("Confident")).length;
-    
-    let trendText = "Consistent emotional state.";
-    if (earlyNervous > lateConfident && earlyNervous > 0) trendText = "You started nervous but didn't entirely recover. Keep practicing!";
-    if (lateConfident > earlyNervous && lateConfident > 0) trendText = "You warmed up during the interview and gained confidence as you went!";
-    if (counts.Confident / total > 0.8) trendText = "Excellent job! You remained highly confident throughout the session.";
-
-    reportBody.innerHTML = `
-      <p><strong>Total Monitored Duration:</strong> ~${total} seconds</p>
-      <ul style="margin-top:10px; list-style:none; padding:0;">
-        <li>Confident 😎: ${Math.round((counts.Confident/total)*100)}%</li>
-        <li>Nervous 😰: ${Math.round((counts.Nervous/total)*100)}%</li>
-        <li>Stressed 😠: ${Math.round((counts.Stressed/total)*100)}%</li>
-      </ul>
-      <p style="margin-top: 15px; color: #60a5fa;"><strong>Analysis:</strong> ${trendText}</p>
-    `;
-  }
+  reportBody.innerHTML = "<p>Connecting to AI evaluator to generate your comprehensive performance report...</p><div class='loading'></div>";
   modal.classList.remove("hidden");
+
+  // Calculate Emotion Confidence breakdown natively
+  const counts = { Confident: 0, Nervous: 0, Stressed: 0, Uncertain: 0 };
+  interviewTimeline.forEach(d => {
+    if (d.confidence.includes("Confident")) counts.Confident++;
+    if (d.confidence.includes("Nervous")) counts.Nervous++;
+    if (d.confidence.includes("Stressed")) counts.Stressed++;
+    if (d.confidence.includes("Uncertain")) counts.Uncertain++;
+  });
+  const total = interviewTimeline.length || 1;
+  const firstHalf = interviewTimeline.slice(0, Math.floor(total/2));
+  const secondHalf = interviewTimeline.slice(Math.floor(total/2));
+  
+  let earlyNervous = firstHalf.filter(d => d.confidence.includes("Nervous")).length;
+  let lateConfident = secondHalf.filter(d => d.confidence.includes("Confident")).length;
+  
+  let psychologicalTrend = "Maintained a consistent emotional state.";
+  if (earlyNervous > lateConfident && earlyNervous > 0) psychologicalTrend = "Candidate started nervous and struggled to fully recover composure.";
+  if (lateConfident > earlyNervous && lateConfident > 0) psychologicalTrend = "Candidate started nervous, but displayed excellent recovery and gained strong confidence over time!";
+  if (counts.Confident / total > 0.8) psychologicalTrend = "Candidate remained highly confident and composed throughout the entire session.";
+
+  const API_KEY = "AIzaSyD0QRHXK7Dd4oyTp-BNos36e1kHlESvOBo";
+  
+  try {
+    const response = await fetch(
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=" + API_KEY,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          systemInstruction: {
+            parts: [{
+              text: `You are a Senior Technical Recruiter.\nAnalyze the provided raw JSON array containing a candidate's full interview history (Questions answered, their raw answers, and the system score).\nTake into account their Psychological profile during the interview: "${psychologicalTrend}".\n\nYou MUST return a JSON object exactly matching this schema:\n{\n  "overall_score": 85,\n  "strengths": ["string"],\n  "weaknesses": ["string"],\n  "communication_feedback": "string",\n  "technical_knowledge_feedback": "string",\n  "improvement_roadmap": "string"\n}`
+            }]
+          },
+          generationConfig: { responseMimeType: "application/json" },
+          contents: [{ parts: [{ text: JSON.stringify(interviewData) }] }],
+        }),
+      }
+    );
+
+    const data = await response.json();
+    if (data.candidates && data.candidates.length > 0) {
+      const rawText = data.candidates[0].content.parts[0].text;
+      const cleanJson = rawText.replace(/```json/g, "").replace(/```/g, "").trim();
+      const report = JSON.parse(cleanJson);
+      
+      const questionHistoryCards = interviewData.map((data, index) => `
+        <div class="report-card">
+          <h4>Question ${index + 1}: ${data.question}</h4>
+          <p><strong>Your Answer:</strong> ${data.answer}</p>
+          <p style="color:#60a5fa;"><strong>Feedback:</strong> ${data.feedback}</p>
+          <span id="eval-pill">Score: ${data.score}/10</span>
+        </div>
+      `).join('');
+
+      // Add a slight delay to allow rendering before firing CSS width animation
+      setTimeout(() => {
+        const fillBar = document.getElementById('final-score-fill');
+        if (fillBar) fillBar.style.width = report.overall_score + "%";
+      }, 300);
+
+      reportBody.innerHTML = `
+        <div style="display: grid; gap: 20px; grid-template-columns: 1fr 1fr; text-align: left; margin-bottom: 30px;">
+          <div style="background: rgba(16,185,129,0.1); padding: 15px; border-radius: 8px; border: 1px solid rgba(16,185,129,0.3);">
+            <h3 style="color:#10b981; margin-bottom:10px;">Overall Target Score</h3>
+            <h1 style="font-size: 2.5rem; color:#fff; margin-bottom: -5px;">${report.overall_score}<span style="font-size:1.2rem; color:var(--text-muted)">/100</span></h1>
+            <div class="score-bar">
+              <div id="final-score-fill" class="score-fill" style="width: 0%;"></div>
+            </div>
+            <p style="margin-top:20px;"><strong>Technical Feedback:</strong> ${report.technical_knowledge_feedback}</p>
+            <p style="margin-top:10px;"><strong>Communication:</strong> ${report.communication_feedback}</p>
+          </div>
+          
+          <div style="background: rgba(59,130,246,0.1); padding: 15px; border-radius: 8px; border: 1px solid rgba(59,130,246,0.3);">
+            <h3 style="color:#60a5fa; margin-bottom:10px;">Psychological Analytics</h3>
+            <p style="color:#93c5fd; margin-bottom:15px;"><em>"${psychologicalTrend}"</em></p>
+            <ul style="list-style:none; padding:0;">
+              <li>Confident 😎: ${Math.round((counts.Confident/total)*100)}%</li>
+              <li>Nervous 😰: ${Math.round((counts.Nervous/total)*100)}%</li>
+              <li>Stressed 😠: ${Math.round((counts.Stressed/total)*100)}%</li>
+            </ul>
+          </div>
+        </div>
+
+        <div style="display: grid; gap: 20px; grid-template-columns: 1fr 1fr; text-align: left; margin-bottom: 30px;">
+          <div>
+            <h4 style="color:#facc15;">Key Strengths</h4>
+            <ul style="color:var(--text-muted); padding-left:20px; margin-bottom: 10px;">
+              ${report.strengths.map(s => `<li>${s}</li>`).join('')}
+            </ul>
+          </div>
+
+          <div>
+            <h4 style="color:#f87171;">Areas for Improvement</h4>
+            <ul style="color:var(--text-muted); padding-left:20px; margin-bottom: 10px;">
+              ${report.weaknesses.map(w => `<li>${w}</li>`).join('')}
+            </ul>
+          </div>
+        </div>
+        
+        <div style="text-align: left; margin-bottom: 30px;">
+          <h4 style="color:#a78bfa;">Improvement Roadmap</h4>
+          <p style="color:var(--text-muted);">${report.improvement_roadmap}</p>
+        </div>
+
+        <h3 style="color:#fff; text-align:left; margin-bottom: 15px; padding-top:20px; border-top: 1px solid rgba(255,255,255,0.1);">Question Breakdown</h3>
+        ${questionHistoryCards}
+      `;
+      statusText.innerText = "Interview Summarized.";
+    }
+  } catch (error) {
+    console.error(error);
+    reportBody.innerHTML = `<p style="color:var(--danger)">Error generating AI Report: ${error.message}</p>`;
+  }
+}
+
+function showReportModal() {
+  const modal = document.getElementById("report-modal");
+  const reportBody = document.getElementById("report-details");
+  if (!reportBody.innerHTML.includes("Overall Technical Score")) {
+    if (interviewData && interviewData.length > 0) {
+      generateFinalReport(); // trigger generation if reloaded from local storage
+    } else {
+       reportBody.innerHTML = `<p>No interview data to map.</p>`;
+       modal.classList.remove("hidden");
+    }
+  } else {
+    modal.classList.remove("hidden");
+  }
 }
 
 function closeModal() {
@@ -344,7 +547,7 @@ async function generateResponse() {
 
   if (!prompt) return;
 
-  const API_KEY = "AIzaSyCg3kmKfjmyIdF9LSy9NgCXL6A1wgMiJkw";
+  const API_KEY = "AIzaSyD0QRHXK7Dd4oyTp-BNos36e1kHlESvOBo";
 
   const originalBtnText = button.innerHTML;
   button.innerHTML = '<span>Generating AI Audio...</span> <span class="loading"></span>';
@@ -361,8 +564,11 @@ async function generateResponse() {
         body: JSON.stringify({
           systemInstruction: {
             parts: [{
-              text: `You are a professional technical interviewer.\nYour job is to conduct a real interview based on the candidate's selected domain.\n\nDomain: ${domain}\n\nInstructions:\n- Start by asking one interview question at a time.\n- Keep questions conversational and clear (they will be read by Text-to-Speech audio).\n- Avoid using complex markdown codeblocks. Use conversational english.\n- After the user answers, give short feedback, then ask the next question.\n- Keep the conversation natural and professional.\n- Do not break character.`
+              text: `You are a professional technical interviewer.\nYour job is to conduct a real interview based on the candidate's selected domain: ${domain}.\n\nInstructions:\n- Evaluate the user's answer to the previous question out of 10.\n- You MUST return a strictly formatted JSON object exactly matching this schema: { "score": 8, "feedback": "Brief feedback text", "improvement": "Brief improvement suggestion", "next_question": "The next conversational interview question text" }.\n- If this is the very first contact and the user is just saying hello, score and feedback can be null, just provide the next_question.\n- Do NOT return markdown code blocks, just raw JSON.`
             }]
+          },
+          generationConfig: {
+            responseMimeType: "application/json",
           },
           contents: [{ parts: [{ text: prompt }] }],
         }),
@@ -372,15 +578,46 @@ async function generateResponse() {
     const data = await response.json();
     let output = "";
     if (data.candidates && data.candidates.length > 0) {
-      output = data.candidates[0].content.parts[0].text;
-      outputElement.innerText = output;
+      const rawText = data.candidates[0].content.parts[0].text;
       
-      // EMPATHY TTS INJECTION
-      const currentEmote = confidenceText ? confidenceText.innerText : "";
-      if (currentEmote.includes("Nervous") || currentEmote.includes("Stressed")) {
-        speakAI("You seem a bit nervous, take your time. " + output);
-      } else {
-        speakAI(output);
+      try {
+        const cleanJsonString = rawText.replace(/```json/g, "").replace(/```/g, "").trim();
+        const evalData = JSON.parse(cleanJsonString);
+        
+        // Save history
+        if (lastQuestion && prompt && prompt !== "Hello, I am ready to start my interview.") {
+          saveQA(lastQuestion, prompt, evalData.score, evalData.feedback);
+        }
+        
+        // Update Feedback UI
+        document.getElementById("feedback-section").classList.remove("hidden");
+        document.getElementById("eval-score").innerText = evalData.score !== null ? evalData.score : "--";
+        document.getElementById("eval-feedback").innerText = evalData.feedback || "--";
+        document.getElementById("eval-improvement").innerText = evalData.improvement || "--";
+        
+        const pill = document.getElementById("eval-pill");
+        if (evalData.score >= 8) { pill.innerText = "Excellent"; pill.style.color = "#4ade80"; }
+        else if (evalData.score >= 5) { pill.innerText = "Average"; pill.style.color = "#facc15"; }
+        else if (evalData.score !== null) { pill.innerText = "Needs Work"; pill.style.color = "#f87171"; }
+        else { pill.innerText = "Greeting"; pill.style.color = "#93c5fd"; }
+
+        output = evalData.next_question;
+        outputElement.innerText = output;
+        lastQuestion = output;
+        
+        // EMPATHY TTS INJECTION (Combine feedback + next question)
+        const currentEmote = confidenceText ? confidenceText.innerText : "";
+        let ttsString = (evalData.feedback ? evalData.feedback + " " : "") + output;
+        
+        if (currentEmote.includes("Nervous") || currentEmote.includes("Stressed")) {
+          speakAI("You seem a bit nervous, take your time. " + ttsString);
+        } else {
+          speakAI(ttsString);
+        }
+        
+      } catch (e) {
+        console.error("JSON Parse Error:", rawText);
+        outputElement.innerText = "Error parsing AI response format.";
       }
       
     } else if (data.error) {

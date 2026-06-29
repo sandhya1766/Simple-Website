@@ -42,17 +42,27 @@
         </div>
       </div>
 
+      <div class="debug-panel hidden" id="debug-panel">
+        🛡️ Proctor Debug: Raw: <span id="debug-raw">0</span> | Filtered: <span id="debug-filtered">0</span> | Max Conf: <span id="debug-conf">0.00</span>
+      </div>
+
       <div class="controls">
         <button id="start-interview-btn" onclick="startInterview()" disabled>Start Interview</button>
         <button id="end-interview-btn" class="danger" onclick="endInterview()" disabled>End Interview</button>
+        <button id="show-report-btn" class="hidden" onclick="showReportModal()">Show Report</button>
       </div>
     </div>
 
     <!-- AI Chat Panel -->
     <div class="chat-panel panel">
-      <header>
-        <h1>AI Interviewer</h1>
-        <p>Powered by Gemini & face-api.js</p>
+      <header style="display: flex; justify-content: space-between; align-items: center; text-align: left;">
+        <div>
+          <h1>AI Interviewer</h1>
+          <p>Powered by Gemini & face-api.js</p>
+        </div>
+        <div class="q-tracker hidden" id="q-tracker">
+          Question <span id="q-current">1</span> of 5
+        </div>
       </header>
 
       <div class="input-section">
@@ -85,14 +95,21 @@
       <div class="output-section">
         <h3>Interview Response:</h3>
         <div id="output"></div>
+        
+        <div id="feedback-section" class="feedback-section hidden">
+          <h4>Last Answer Evaluation</h4>
+          <p><strong>Score:</strong> <span id="eval-score">--</span>/10 <span id="eval-pill"></span></p>
+          <p><strong>Feedback:</strong> <span id="eval-feedback">--</span></p>
+          <p><strong>Improvement:</strong> <span id="eval-improvement">--</span></p>
+        </div>
       </div>
     </div>
   </div>
 
   <!-- End Interview Report Modal -->
   <div id="report-modal" class="modal hidden">
-    <div class="modal-content">
-      <h2>Interview Confidence Report</h2>
+    <div class="modal-content" style="max-width: 800px;">
+      <h2>Interview Final Report</h2>
       <div id="report-details"></div>
       <button onclick="closeModal()">Close</button>
     </div>
